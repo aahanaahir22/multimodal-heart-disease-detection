@@ -15,8 +15,13 @@ from __future__ import annotations
 import os
 import re
 import traceback
+from pathlib import Path
+
+from demo_runtime import check_runtime, runtime_error
 
 import gradio as gr
+
+ROOT = Path(__file__).resolve().parent
 
 TITLE = "Multi-Modal Cardiac Condition Detection System — Capstone Demo"
 
@@ -280,7 +285,7 @@ def run_xray(image_path):
         p = _predict_xray(image_path)
     except Exception as e:
         traceback.print_exc()
-        return {}, _err(f"That file could not be read as a chest X-ray. ({type(e).__name__})")
+        return {}, _err(runtime_error(e))
     a, b = p["Cardiomegaly"], p["Effusion"]
 
     def line(name, v):
@@ -471,6 +476,8 @@ def build_app() -> gr.Blocks:
 
 
 if __name__ == "__main__":
+    os.chdir(ROOT)
+    check_runtime()
     build_app().queue().launch(
         server_name="127.0.0.1", server_port=7860, show_error=True, theme=THEME, css=CSS,
     )

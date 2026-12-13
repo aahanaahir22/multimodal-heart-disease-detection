@@ -4,6 +4,8 @@ Quick reference for the live capstone presentation.
 
 ## Launch
 
+Recommended: `python launch_demo.py` from the repository root. The launcher creates a dedicated virtual environment and installs the declared dependencies automatically on first run (internet access required). Existing trained checkpoints must still be available locally. No model weights are downloaded automatically.
+
 ```bash
 cd Capstone
 . .venv/bin/activate          # or: source .venv/bin/activate

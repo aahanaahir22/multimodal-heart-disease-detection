@@ -1,0 +1,15 @@
+name: Demo runtime smoke check
+on: [push, pull_request]
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements_demo.txt
+      - run: python -m pip check
+      - run: python -m compileall -q demo_app.py demo_runtime.py launch_demo.py src
+      - run: python -c "from demo_runtime import check_runtime; check_runtime(); from demo_app import build_app; build_app()"
