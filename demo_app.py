@@ -134,6 +134,8 @@ def _load(key: str):
         return _CACHE[key]
     import torch
 
+    from demo_runtime import require_model_artifacts
+    require_model_artifacts(key, CKPT)
     dev = _device()
     if key == "xray":
         from src.model import build_model
@@ -219,9 +221,10 @@ def _prep_mri(files):
 def _predict_xray(path):
     import torch
 
+    x = _prep_xray(path)
     m = _load("xray")
     with torch.no_grad():
-        p = torch.sigmoid(m(_prep_xray(path)))[0].tolist()
+        p = torch.sigmoid(m(x))[0].tolist()
     return {XRAY_CLASSES[0]: p[0], XRAY_CLASSES[1]: p[1]}
 
 
@@ -310,7 +313,7 @@ def run_echo(video_path):
         p = _predict_echo(video_path)
     except Exception as e:
         traceback.print_exc()
-        return {}, _err(f"That file could not be read as an echo video. ({type(e).__name__})")
+        return {}, _err(runtime_error(e))
     top = max(p, key=p.get)
     txt = (
         f"**Predicted ejection-fraction category: {top}**, at {p[top] * 100:.0f}% confidence.  \n\n"
@@ -333,7 +336,7 @@ def run_mri(files):
         return {}, _err(str(e))
     except Exception as e:
         traceback.print_exc()
-        return {}, _err(f"Those MRI files could not be processed. ({type(e).__name__})")
+        return {}, _err(runtime_error(e))
     top = max(p, key=p.get)
     txt = (
         f"**Predicted diagnosis: {top}, {MRI_LONG[top]}**, at {p[top] * 100:.0f}% confidence.  \n"
@@ -358,7 +361,7 @@ def run_fusion(xray_path, echo_path, mri_files):
         return "", _err(str(e)), {}, {}, {}, ""
     except Exception as e:
         traceback.print_exc()
-        return "", _err(f"Fusion inference failed. ({type(e).__name__})"), {}, {}, {}, ""
+        return "", _err(runtime_error(e)), {}, {}, {}, ""
 
     banner = ""
     if len(present) == 3:
