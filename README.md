@@ -16,6 +16,21 @@ present via a learned missing-modality token.
 
 ---
 
+## Run the temporary CPU demo
+
+On GitHub, select **Code → Download ZIP** and extract the repository. In a terminal, open the extracted folder and run:
+
+```bash
+python -m pip install torch
+python -m src.temporary_fusion_demo --train
+```
+
+You can also install a CPU-only build from the [PyTorch installer](https://pytorch.org/get-started/locally/). The demo trains a small checkpoint with generated embeddings, reloads it, and checks all seven combinations of X-ray, echo, and MRI inputs. No medical datasets, GPU, or account are required.
+
+Open `temporary_demo/temporary_predictions.csv` to see the example scores and `temporary_demo/temporary_test_summary.json` for the fixture checks. To reuse the checkpoint, run `python -m src.temporary_fusion_demo` without `--train`. The demo tests the fusion code with synthetic inputs. The research pipeline below covers training and inference on medical data.
+
+---
+
 ## 0. The hard constraint
 
 **NIH ChestX-ray14, EchoNet-Dynamic and ACDC are three different institutions

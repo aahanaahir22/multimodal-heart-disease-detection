@@ -17,3 +17,6 @@ outputs/logs/**/*.log
 outputs/logs/**/*.pid
 
 .venv-demo/
+
+# Temporary CPU demo artifacts
+temporary_demo/
