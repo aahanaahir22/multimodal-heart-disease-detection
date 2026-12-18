@@ -1,20 +1,30 @@
 # Multi-Modality Heart-Condition Detection
 
-Independently trained per-modality encoders — **chest X-ray**, **echocardiogram
-video**, **cardiac MRI** — each producing a common **1024-d embedding**, composed
-by a **late-fusion layer** that handles any subset of the three modalities being
-present via a learned missing-modality token.
+**Research question.** How much predictive performance does a shared fusion
+model preserve when only one imaging modality is available?
 
-> **Status:** all four phases complete. Phases 1–3 = the three encoders (trained
-> & evaluated). Phase 4 = the fusion layer, **validated single-modality-present**
-> on every real test set (there is no real tri-modal patient data — see §0).
-> Per-phase deep-dive references:
-> [`PHASE1_XRAY_SUMMARY.md`](PHASE1_XRAY_SUMMARY.md) ·
-> [`PHASE2_ECHO_SUMMARY.md`](PHASE2_ECHO_SUMMARY.md) ·
-> [`PHASE3_MRI_SUMMARY.md`](PHASE3_MRI_SUMMARY.md) ·
-> [`FUSION_SUMMARY.md`](FUSION_SUMMARY.md)
+Three frozen encoders map chest X-rays, echocardiograms, and cardiac MRI to
+1,024-dimensional embeddings. A shared MLP receives the available input and
+tokens for missing inputs. Separate disease or cardiac-function heads preserve
+each dataset's label definitions.
 
----
+| Held-out cohort | Samples | Fusion AUROC | Matched standalone AUROC |
+|---|---:|---:|---:|
+| NIH ChestX-ray14 | 25,596 images | 0.8159 mean | Pending shared sample IDs and validation predictions |
+| EchoNet-Dynamic | 1,277 videos | 0.8077 macro | 0.8060 macro |
+| ACDC MRI | 15 cases | 0.6722 macro | Pending shared sample IDs |
+
+On the matched Echo cohort, the paired difference was **+0.0018 AUROC**
+(95% bootstrap interval **−0.0036 to +0.0073**). The interval includes zero.
+Fusion recall increased from 48.8% to 57.5% for reduced EF and fell from 31.5%
+to 22.8% for mildly reduced EF. The MRI cohort is too small for a stable
+class-level comparison. See the [research benchmark](RESEARCH_BENCHMARK.md)
+for provenance, error analysis, ablations, and reproduction commands.
+
+Each held-out result uses one real modality at a time. The public CPU demo uses
+generated embeddings. The separate paired-input demonstration combines examples
+from different people and checks the forward pass. Evaluating performance on
+multiple scans from the same patient requires a paired dataset.
 
 ## Run the temporary CPU demo
 
@@ -77,9 +87,11 @@ Each phase followed the **same staged process** (§5) so the write-up is reprodu
 
 ---
 
-## 2. Results at a glance
+## 2. Historical experiment results
 
-All numbers are on each phase's **held-out test split**, from `python -m
+The tables in this section report earlier runs and use their original cohort definitions. The X-ray cohort differs from the current 25,596-image run. Use the research benchmark for current metrics and paired comparisons.
+
+All numbers below are on each historical phase's **held-out test split**, from `python -m
 src.<phase>_evaluate`. **Primary metric is AUROC** (per-label for X-ray;
 macro one-vs-rest for the multi-class phases) — accuracy is reported but is
 misleading under class imbalance.
@@ -99,13 +111,7 @@ misleading under class imbalance.
 | Echo (macro) | **0.806** | 0.802 | **+0.004** | 1,277 |
 | MRI (macro) | **0.628** | 0.706 | **−0.078** | 15 |
 
-The fusion block (frozen encoder → LayerNorm → concat with two learned
-missing-modality tokens → MLP → task head) **preserves each encoder's signal** for
-X-ray and Echo (Δ ≈ 1 pp; Echo slightly up) — this is the result that validates
-the mechanism. MRI's −7.8 pp is within its error bars (N = 15; MRI val bounced
-0.61–0.86 during training) and consistent with its Phase 3 small-data limitation;
-left as the honest result, not tuned away. **No real multi-modal accuracy is
-claimed — there is no paired cohort.**
+These earlier point estimates describe their original runs. The MRI estimate uses 15 cases. Patient-level pairings across modalities are unavailable, so the combined-input demonstration has no associated accuracy estimate.
 
 ### Per-class detail
 
@@ -127,7 +133,7 @@ Low precision is a threshold-0.5 + `pos_weight` + rare-positive artefact; AUROC 
 | Mildly Reduced (40–54) | 0.678 | 0.326 | 21 / 80 / 140 |
 | Normal (≥ 55) | 0.822 | 0.841 | 8 / 110 / 758 |
 
-Only 28 / 160 severe cases are called fully Normal — the dangerous error is rare; most confusion is with the adjacent bucket.
+The historical Echo run classified 28 of 160 reduced-EF cases as Normal. The matched benchmark reports the current confusion matrices.
 
 **Phase 3 — MRI** (macro F1 0.337 · balanced acc 0.400)
 

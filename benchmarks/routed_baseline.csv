@@ -1,0 +1,4 @@
+modality,n_test,metric,validation_selected_c,routed_auroc,fusion_auroc,fusion_minus_route
+xray,25596,mean_auroc,0.01,0.8062921961,0.8158634190,0.0095712229
+echo,1277,macro_auroc,0.01,0.8109448227,0.8077307645,-0.0032140582
+mri,15,macro_auroc,0.01,0.7111111111,0.6722222222,-0.0388888889
