@@ -34,8 +34,11 @@ from . import fusion_config as FC
 class FusionLayer(nn.Module):
     def __init__(self, embed_dim: int = FC.EMBED_DIM, n_modalities: int = 3,
                  hidden: int = FC.FUSION_HIDDEN, out_dim: int = FC.FUSION_OUT_DIM,
-                 dropout: float = FC.FUSION_DROPOUT) -> None:
+                 dropout: float = FC.FUSION_DROPOUT,
+                 missing_input: str = "learned") -> None:
         super().__init__()
+        if missing_input not in ("learned", "zero"):
+            raise ValueError(f"Unknown missing input mode: {missing_input}")
         self.n = n_modalities
         self.out_dim = out_dim
         self.norms = nn.ModuleList([nn.LayerNorm(embed_dim) for _ in range(n_modalities)])
@@ -43,6 +46,10 @@ class FusionLayer(nn.Module):
         self.missing_token = nn.ParameterList(
             [nn.Parameter(torch.randn(embed_dim) * 0.02) for _ in range(n_modalities)]
         )
+        if missing_input == "zero":
+            with torch.no_grad():
+                for token in self.missing_token:
+                    token.zero_().requires_grad_(False)
         self.mlp = nn.Sequential(
             nn.Linear(embed_dim * n_modalities, hidden),
             nn.GELU(),
@@ -85,9 +92,9 @@ class FusionModel(nn.Module):
     """FusionLayer + TaskHeads. Encoders are NOT part of this module — they are
     frozen and produce the [B,1024] embeddings that get fed in."""
 
-    def __init__(self) -> None:
+    def __init__(self, missing_input: str = "learned") -> None:
         super().__init__()
-        self.fusion = FusionLayer()
+        self.fusion = FusionLayer(missing_input=missing_input)
         self.heads = TaskHeads(self.fusion.out_dim)
 
     def forward(self, embeds: List[Optional[torch.Tensor]], mask: torch.Tensor):
