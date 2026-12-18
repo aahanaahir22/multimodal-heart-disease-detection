@@ -12,7 +12,7 @@ import torch
 from . import fusion_config as FC
 from .fusion_model import FusionModel
 from .fusion_train import EmbCache, predict_modality, train
-from .matched_benchmark import auroc, digest
+from .matched_benchmark import auroc, choose_thresholds, digest, error_summary
 
 
 MODES = ("learned", "zero")
@@ -140,6 +140,73 @@ def ablation(args):
     print(json.dumps(summary, indent=2, allow_nan=False), flush=True)
 
 
+def routed_baseline(args):
+    """Tune per-modality linear heads on the same frozen embeddings."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.multioutput import MultiOutputClassifier
+
+    fusion, _ = load_model(args.checkpoint)
+    rows = []
+    for mod, spec in FC.TASK_SPECS.items():
+        training, validation, test = [cache_input(args.cache_dir, mod, split) for split in SPLITS]
+        inputs = {}
+        hashes = set()
+        for split in SPLITS:
+            path = args.cache_dir / f"{mod}_{split}.npz"
+            with np.load(path, allow_pickle=False) as packed:
+                hashes.add(str(packed["checkpoint_sha256"]))
+            inputs[split] = digest(path)
+        if len(hashes) != 1:
+            raise ValueError(f"{mod}: split caches came from different checkpoints")
+        indices = [set(item.ids) for item in (training, validation, test)]
+        if sum(map(len, indices)) != len(set.union(*indices)):
+            raise ValueError(f"{mod}: sample IDs overlap between splits")
+        class_count = spec["n_out"]
+
+        def encoded(cache):
+            return torch.nn.functional.layer_norm(cache.emb, (FC.EMBED_DIM,)).numpy()
+
+        def predict(model, features):
+            prob = model.predict_proba(features)
+            return np.stack([part[:, 1] for part in prob], axis=1) if mod == "xray" else prob
+
+        def truth(cache):
+            y = cache.label.numpy()
+            return y if mod == "xray" else np.eye(class_count)[y]
+
+        x_train, x_val, x_test = map(encoded, (training, validation, test))
+        labels = training.label.numpy()
+        y_val, y_test = truth(validation), truth(test)
+        if mod != "xray" and not np.array_equal(np.unique(labels), np.arange(class_count)):
+            raise ValueError(f"{mod}: training cache does not contain all classes")
+        candidates = []
+        for c in (0.01, 0.1, 1.0):
+            head = LogisticRegression(C=c, max_iter=1000)
+            if mod == "xray":
+                head = MultiOutputClassifier(head)
+            head.fit(x_train, labels)
+            val_prob = predict(head, x_val)
+            candidates.append((auroc(y_val, val_prob), c, head, val_prob))
+        val_score, c, best, val_prob = max(candidates, key=lambda item: item[0])
+        route = predict(best, x_test)
+        shared = probabilities(fusion, test)
+        route_cut, shared_cut = (None, None)
+        if mod == "xray":
+            route_cut = choose_thresholds(y_val, val_prob)
+            shared_cut = choose_thresholds(y_val, probabilities(fusion, validation))
+        route_errors, _ = error_summary(y_test, route, spec["classes"], route_cut)
+        shared_errors, _ = error_summary(y_test, shared, spec["classes"], shared_cut)
+        route_score, shared_score = auroc(y_test, route), auroc(y_test, shared)
+        rows.append({"modality": mod, "metric": spec["primary"], "n_test": len(test),
+                     "route_val_auroc": val_score, "C": c, "routed_auroc": route_score,
+                     "fusion_auroc": shared_score, "fusion_minus_route": shared_score - route_score,
+                     "route_errors": route_errors, "fusion_errors": shared_errors, "cache_sha256": inputs})
+    args.output.mkdir(parents=True, exist_ok=True)
+    report = {"fusion_checkpoint_sha256": digest(args.checkpoint), "comparisons": rows}
+    (args.output / "routed_baseline.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    print(json.dumps(rows, indent=2, allow_nan=False), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -148,13 +215,15 @@ def main():
     export.add_argument("--modality", choices=FC.MODALITIES, required=True)
     export.add_argument("--split", choices=("val", "test"), required=True)
     run = sub.add_parser("ablate")
-    for command in (export, run):
+    route = sub.add_parser("route")
+    route.add_argument("--checkpoint", type=Path, required=True)
+    for command in (export, run, route):
         command.add_argument("--cache-dir", type=Path, required=True)
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     torch.set_num_threads(2)
     try:
-        (export_predictions if args.command == "export" else ablation)(args)
+        {"export": export_predictions, "ablate": ablation, "route": routed_baseline}[args.command](args)
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))
 
