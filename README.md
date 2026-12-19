@@ -18,6 +18,8 @@ present via a learned missing-modality token.
 
 ## Run the temporary CPU demo
 
+[**Live demo · Cardiac Signal Lab**](https://cardiac-signal-lab.vercel.app/) · Explore missing inputs and held-out benchmarks in your browser.
+
 On GitHub, select **Code → Download ZIP** and extract the repository. In a terminal, open the extracted folder and run:
 
 ```bash
