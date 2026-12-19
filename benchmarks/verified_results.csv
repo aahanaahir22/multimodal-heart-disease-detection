@@ -1,0 +1,4 @@
+modality,cohort,n_test,metric,standalone_matched,fusion,paired_delta,ci_low,ci_high,status
+xray,NIH ChestX-ray14,25596,mean_auroc,,0.8159,,,,fusion_only_unmapped_ids
+echo,EchoNet-Dynamic,1277,macro_auroc,0.8059697804,0.8077307645,0.0017609841,-0.0035868409,0.0072943538,paired_video_ids
+mri,ACDC,15,macro_auroc,,0.6722,,,,fusion_only_unmapped_ids

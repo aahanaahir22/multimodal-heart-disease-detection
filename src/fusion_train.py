@@ -9,8 +9,7 @@
  NIH ChestX-ray14 / EchoNet-Dynamic / ACDC have NO shared patients. There is
  no real tri-modal data. This script ONLY ever presents one real modality at a
  time (its own real test set; the other two replaced by the learned
- missing-modality token) and reports each modality's own real metric against
- its Phase 1-3 standalone baseline. Multi-modal combination is done ONLY in
+ missing-modality token) and reports a held-out score for each modality. Multi-modal combination is done ONLY in
  fusion_demo.py and is explicitly SYNTHETIC.
 =========================================================================
 """
@@ -123,8 +122,10 @@ def precompute_embeddings(device, quick: bool = False, force: bool = False) -> N
             ds, ids, batch = _SUBSET[mod](split, cap)
             t0 = time.time()
             emb, label = _run_encoder(bundles[mod].encoder, ds, device, batch)
+            if len(emb) != len(ids) or len(label) != len(ids):
+                raise ValueError(f"{mod}/{split}: embedding and index counts differ")
             np.savez(out, emb=emb.astype(np.float32), label=label,
-                     id=np.array(ids[: len(emb)], dtype=object))
+                     id=np.asarray(ids, dtype=str))
             logger.info("  [%s/%s] %5d samples -> %s  (%.0fs)  emb%s label%s",
                         mod, split, len(emb), out.name, time.time() - t0,
                         emb.shape, label.shape)
@@ -134,15 +135,21 @@ def precompute_embeddings(device, quick: bool = False, force: bool = False) -> N
 # 2. Cached-embedding datasets
 # --------------------------------------------------------------------------- #
 class EmbCache:
-    def __init__(self, mod: str, split: str) -> None:
+    def __init__(self, mod: str, split: str, cache_dir: Path | None = None,
+                 *, allow_pickle: bool = True) -> None:
         import torch
 
-        d = np.load(FC.EMB_CACHE_DIR / f"{mod}_{split}.npz", allow_pickle=True)
-        self.mod = mod
-        self.emb = torch.from_numpy(d["emb"]).float()
-        lab = d["label"]
-        self.label = torch.from_numpy(lab).float() if lab.ndim == 2 else torch.from_numpy(lab).long()
-        self.ids = list(d["id"])
+        path = (cache_dir or FC.EMB_CACHE_DIR) / f"{mod}_{split}.npz"
+        with np.load(path, allow_pickle=allow_pickle) as data:
+            self.mod = mod
+            self.emb = torch.from_numpy(data["emb"]).float()
+            lab = data["label"]
+            self.label = torch.from_numpy(lab).float() if lab.ndim == 2 else torch.from_numpy(lab).long()
+            self.ids = list(data["id"])
+        if len(self.emb) == 0 or len(self.emb) != len(self.label) or len(self.emb) != len(self.ids):
+            raise ValueError(f"{path.name}: invalid input lengths")
+        if len(set(self.ids)) != len(self.ids):
+            raise ValueError(f"{path.name}: duplicate sample IDs")
 
     def __len__(self):
         return len(self.emb)
@@ -202,9 +209,8 @@ def _multiclass_metrics(y_true: np.ndarray, logits: np.ndarray, classes: List[st
             "macro_f1": float(np.mean(f1s)), "confusion": cm.tolist()}
 
 
-def evaluate_modality(model, cache: EmbCache, device) -> dict:
-    """Run one modality's cached embeddings through fusion with ONLY that
-    modality present, return its full metric dict."""
+def predict_modality(model, cache: EmbCache, device) -> np.ndarray:
+    """Return logits in cache order with only the requested modality present."""
     import torch
 
     mod = cache.mod
@@ -219,7 +225,12 @@ def evaluate_modality(model, cache: EmbCache, device) -> dict:
             mask = model.mask_for([mod], e.shape[0], device)
             out, _ = model(embeds, mask)
             logits_all.append(out[mod].float().cpu().numpy())
-    logits = np.concatenate(logits_all)
+    return np.concatenate(logits_all)
+
+
+def evaluate_modality(model, cache: EmbCache, device) -> dict:
+    logits = predict_modality(model, cache, device)
+    mod = cache.mod
     y = cache.label.numpy()
     if FC.TASK_SPECS[mod]["type"] == "multilabel":
         return _xray_metrics(y, logits)
@@ -229,13 +240,22 @@ def evaluate_modality(model, cache: EmbCache, device) -> dict:
 # --------------------------------------------------------------------------- #
 # 4. Train
 # --------------------------------------------------------------------------- #
-def train(cfg: "FC.FusionRunConfig", device) -> None:
+def train(cfg: "FC.FusionRunConfig", device, *, missing_input: str = "learned",
+          cache_dir: Path | None = None, run_dir: Path | None = None) -> None:
     import torch
     from torch.utils.data import DataLoader
 
     set_seed(cfg.seed)
-    train_caches = {m: EmbCache(m, "train") for m in FC.MODALITIES}
-    val_caches = {m: EmbCache(m, "val") for m in FC.MODALITIES}
+    private_cache = {"cache_dir": cache_dir, "allow_pickle": cache_dir is None}
+    train_caches = {m: EmbCache(m, "train", **private_cache) for m in FC.MODALITIES}
+    val_caches = {m: EmbCache(m, "val", **private_cache) for m in FC.MODALITIES}
+    if cache_dir is not None:
+        for mod in FC.MODALITIES:
+            if set(train_caches[mod].ids) & set(val_caches[mod].ids):
+                raise ValueError(f"{mod}: train/validation ID overlap")
+    metrics_path = run_dir / "metrics.csv" if run_dir else FC.METRICS_CSV
+    best_path = run_dir / "fusion_best.pt" if run_dir else FC.CKPT_BEST
+    last_path = run_dir / "fusion_last.pt" if run_dir else FC.CKPT_LAST
     loaders = {
         m: DataLoader(c, batch_size=cfg.batch_size, shuffle=True, drop_last=False)
         for m, c in train_caches.items()
@@ -244,7 +264,7 @@ def train(cfg: "FC.FusionRunConfig", device) -> None:
                 {m: len(c) for m, c in train_caches.items()},
                 {m: len(c) for m, c in val_caches.items()})
 
-    model = FusionModel().to(device)
+    model = FusionModel(missing_input=missing_input).to(device)
     trn, tot = count_parameters(model)
     logger.info("FusionModel trainable %s / %s params (encoders are frozen & external)",
                 f"{trn:,}", f"{tot:,}")
@@ -255,8 +275,8 @@ def train(cfg: "FC.FusionRunConfig", device) -> None:
 
     fields = ["epoch"] + [f"train_loss_{m}" for m in FC.MODALITIES] \
         + [f"val_{FC.TASK_SPECS[m]['primary']}_{m}" for m in FC.MODALITIES] + ["val_combined"]
-    FC.METRICS_CSV.parent.mkdir(parents=True, exist_ok=True)
-    with FC.METRICS_CSV.open("w", newline="") as f:
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    with metrics_path.open("w", newline="") as f:
         csv.writer(f).writerow(fields)
 
     best_combined = -1.0
@@ -290,7 +310,7 @@ def train(cfg: "FC.FusionRunConfig", device) -> None:
         for m in FC.MODALITIES:
             row[f"train_loss_{m}"] = round(ep_loss[m] / max(ep_n[m], 1), 6)
             row[f"val_{FC.TASK_SPECS[m]['primary']}_{m}"] = round(val[m], 6)
-        with FC.METRICS_CSV.open("a", newline="") as f:
+        with metrics_path.open("a", newline="") as f:
             csv.DictWriter(f, fieldnames=fields).writerow(row)
 
         logger.info("epoch %02d | loss x=%.3f e=%.3f m=%.3f | val primary x=%.3f e=%.3f m=%.3f "
@@ -298,16 +318,16 @@ def train(cfg: "FC.FusionRunConfig", device) -> None:
                     epoch, row["train_loss_xray"], row["train_loss_echo"], row["train_loss_mri"],
                     val["xray"], val["echo"], val["mri"], combined, time.time() - t0)
 
-        _save(model, opt, epoch, combined, FC.CKPT_LAST)
+        _save(model, opt, epoch, combined, last_path, missing_input)
         if combined > best_combined:
             best_combined = combined
-            _save(model, opt, epoch, combined, FC.CKPT_BEST)
-            logger.info("  ^ new best combined val = %.4f -> %s", best_combined, FC.CKPT_BEST.name)
+            _save(model, opt, epoch, combined, best_path, missing_input)
+            logger.info("  ^ new best combined val = %.4f -> %s", best_combined, best_path.name)
 
     logger.info("Done. best combined val primary = %.4f", best_combined)
 
 
-def _save(model, opt, epoch, combined, path: Path) -> None:
+def _save(model, opt, epoch, combined, path: Path, missing_input: str) -> None:
     import torch
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -315,6 +335,7 @@ def _save(model, opt, epoch, combined, path: Path) -> None:
     torch.save({"epoch": epoch, "combined_val": combined,
                 "model_state": model.state_dict(), "optimizer_state": opt.state_dict(),
                 "scheme": FC.UNIFIED_SCHEME, "modalities": FC.MODALITIES,
+                "missing_input": missing_input,
                 "task_specs": FC.TASK_SPECS,
                 "NOTE": "single-modality-present training; no real tri-modal data"}, tmp)
     tmp.replace(path)
@@ -329,13 +350,13 @@ def validate_single_modality(device, checkpoint: Path = FC.CKPT_BEST) -> None:
     from .fusion_model import FusionModel as _FM
 
     ck = torch.load(checkpoint, map_location=device)
-    model = _FM().to(device)
+    model = _FM(missing_input=ck.get("missing_input", "learned")).to(device)
     model.load_state_dict(ck["model_state"])
     model.eval()
 
     logger.info("=" * 74)
     logger.info("SINGLE-MODALITY-PRESENT VALIDATION on the REAL Phase 1-3 TEST sets")
-    logger.info("  (each modality real; other two = learned missing-modality token)")
+    logger.info("  (one real modality per row; missing inputs: %s)", ck.get("missing_input", "learned"))
     logger.info("  checkpoint: %s (epoch %s)", checkpoint.name, ck.get("epoch"))
     logger.info("=" * 74)
 
@@ -345,12 +366,10 @@ def validate_single_modality(device, checkpoint: Path = FC.CKPT_BEST) -> None:
         m = evaluate_modality(model, cache, device)
         spec = FC.TASK_SPECS[mod]
         base = spec["standalone_test"]
-        delta = m["primary"] - base
         logger.info("-" * 74)
         logger.info("[%s]  %s  |  N=%d  |  original task: %s", mod.upper(),
                     spec["classes"], len(cache), spec["type"])
-        logger.info("  fusion-pathway %s = %.4f   vs   Phase %d standalone test = %.3f   (Δ %+.3f)",
-                    spec["primary"], m["primary"], FC.MODALITIES.index(mod) + 1, base, delta)
+        logger.info("  fusion-pathway %s = %.4f", spec["primary"], m["primary"])
         if spec["type"] == "multilabel":
             for c, r in m["per_class"].items():
                 logger.info("    %-14s AUROC=%.4f  sens=%.3f spec=%.3f prec=%.3f F1=%.3f",
@@ -367,7 +386,7 @@ def validate_single_modality(device, checkpoint: Path = FC.CKPT_BEST) -> None:
         summary_rows.append({
             "modality": mod, "n_test": len(cache), "primary_metric": spec["primary"],
             "fusion_pathway": round(m["primary"], 4), "standalone_baseline": base,
-            "delta": round(delta, 4),
+            "delta": "",
             "accuracy": round(m.get("accuracy", float("nan")), 4)
             if spec["type"] == "multiclass" else "",
         })
@@ -378,8 +397,7 @@ def validate_single_modality(device, checkpoint: Path = FC.CKPT_BEST) -> None:
         w.writerows(summary_rows)
     logger.info("=" * 74)
     logger.info("wrote %s", FC.SINGLE_MODALITY_RESULTS_CSV)
-    logger.info("READ: these are the ONLY real fusion numbers. 'fusion_pathway' near "
-                "'standalone_baseline' == the fusion block preserves each encoder's signal.")
+    logger.info("Standalone baseline column is historical. Use matched_benchmark for comparisons.")
     logger.info("No multi-modal numbers exist — no shared patients across the 3 datasets.")
 
 
